@@ -57,7 +57,7 @@ set -a; . ./.env; set +a
 .venv/bin/jpstock --provider sample --no-llm validate
 .venv/bin/jpstock --provider sample --no-llm score
 
-# 実データ
+# 実データ（合成データは data/jpstock_sample.db・reports/sample/ に分けて保存され、混ざりません）
 .venv/bin/jpstock fetch        # データ取得（config.toml の codes、空ならプライム全銘柄）
 .venv/bin/jpstock validate     # ウォークフォワード検証 + バックテスト → reports/validation.json
 .venv/bin/jpstock score        # 最新スコア + Claude 定性分析 → reports/analyses_*.json

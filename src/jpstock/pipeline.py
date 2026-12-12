@@ -91,7 +91,65 @@ def _fetch_dataset(st: Store, label: str, table: str, keys: list[str], call, rng
     return total
 
 
+SAMPLE_PREFIX = "SYN"
+DERIVED_TABLES = ["scores", "predictions", "ic", "bt_curve", "importance", "feature_compare"]
+
+
+def purge_sample_data(cfg: Config) -> dict:
+    """以前のバージョンで実データの DB に混入した合成データ（SYN 銘柄）を取り除く。
+
+    合成データの業種別空売り比率は実在の業種コードで作られていて実データと区別できないため、
+    short_ratio は表ごと削除する（次回の fetch で取り直す）。
+    検証結果・スコアなど合成データから計算された結果も削除する。
+    """
+    if cfg.data.provider == "sample":
+        return {}
+    st = _store(cfg)
+    listed = st.read("listed")
+    prices = st.read("prices")
+    found = any(not d.empty and "Code" in d.columns and d["Code"].str.startswith(SAMPLE_PREFIX).any()
+                for d in (listed, prices))
+    if not found:
+        return {}
+    log.warning("データベースに合成データ（%s銘柄）が混ざっていたため取り除きます", SAMPLE_PREFIX)
+    removed = {}
+    for t in ["listed", "prices", "fin_summary", "disclosures", "margin", "short_pos"]:
+        df = st.read(t)
+        if df.empty or "Code" not in df.columns:
+            continue
+        mask = df["Code"].str.startswith(SAMPLE_PREFIX)
+        if mask.any():
+            st.write(t, df[~mask])
+            removed[t] = int(mask.sum())
+    st.drop("short_ratio")
+    removed["short_ratio"] = "表ごと削除"
+    fl = st.read("fetch_log")
+    if not fl.empty:
+        keep = ~(fl["key"].astype(str).str.startswith(SAMPLE_PREFIX) | (fl["dataset"] == "short_ratio"))
+        st.write("fetch_log", fl[keep])
+    for t in DERIVED_TABLES:
+        st.drop(t)
+    if any(t.startswith("paper_") for t in st.tables()):
+        pos, orders = st.read("paper_positions"), st.read("paper_orders")
+        if any(not d.empty and d["Code"].astype(str).str.startswith(SAMPLE_PREFIX).any() for d in (pos, orders)):
+            for t in ["paper_meta", "paper_positions", "paper_orders", "paper_equity"]:
+                st.drop(t)
+            removed["paper"] = "ペーパートレード記録を削除"
+    # 合成データから作られたレポート類
+    rd = cfg.reports_dir
+    for pat in ["validation.json", "feature_compare.json", "analyses_*.json", "report_*.md"]:
+        for f in rd.glob(pat):
+            try:
+                txt = f.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            if f.name in ("validation.json", "feature_compare.json") or SAMPLE_PREFIX in txt or "合成データ" in txt:
+                f.unlink()
+    return removed
+
+
 def fetch(cfg: Config, end: str | None = None) -> dict:
+    purge_sample_data(cfg)
     prov = get_provider(cfg.data.provider, cfg.data.requests_per_minute)
     if cfg.data.provider == "sample" or not cfg.data.codes:
         codes = prov.universe(cfg.data.universe_market)  # 合成データは独自の銘柄コード
@@ -133,6 +191,7 @@ def fetch(cfg: Config, end: str | None = None) -> dict:
 
 
 def load(cfg: Config) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    purge_sample_data(cfg)
     st = _store(cfg)
     prices = st.read("prices")
     if prices.empty:

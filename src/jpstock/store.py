@@ -47,6 +47,14 @@ class Store:
         self.write(table, df)
         return len(df)
 
+    def drop(self, table: str) -> None:
+        with self.conn() as con:
+            con.execute(f'DROP TABLE IF EXISTS "{table}"')
+
+    def tables(self) -> list[str]:
+        with self.conn() as con:
+            return [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+
     def write(self, table: str, df: pd.DataFrame) -> None:
         df = df.copy()
         for c in df.columns:

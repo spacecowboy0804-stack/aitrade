@@ -68,11 +68,15 @@ class Config:
     @property
     def db_file(self) -> Path:
         p = Path(self.data.db_path)
+        if self.data.provider == "sample":
+            # 合成データは実データと混ざらないよう別ファイルに保存する
+            p = p.with_name(p.stem + "_sample" + p.suffix)
         return p if p.is_absolute() else self.base_dir / p
 
     @property
     def reports_dir(self) -> Path:
-        return self.base_dir / "reports"
+        d = self.base_dir / "reports"
+        return d / "sample" if self.data.provider == "sample" else d
 
 
 def load_config(path: str | Path = "config.toml") -> Config:
