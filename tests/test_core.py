@@ -51,9 +51,9 @@ def test_walk_forward_has_no_train_test_overlap(sample, monkeypatch):
     seen = []
     orig = model.fit
 
-    def spy(train):
+    def spy(train, *args):
         seen.append(train["Date"].max())
-        return orig(train)
+        return orig(train, *args)
 
     monkeypatch.setattr(model, "fit", spy)
     wf = model.walk_forward(ds, horizon=5, train_window=200, retrain_every=20, min_train_dates=60)

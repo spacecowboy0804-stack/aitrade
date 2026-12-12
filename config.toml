@@ -19,6 +19,15 @@ train_window = 500      # 学習に使う営業日数
 retrain_every = 20      # 何営業日ごとに再学習するか（ウォークフォワード）
 min_train_dates = 120   # 最初の学習に必要な最低営業日数
 
+[features]
+# base（テクニカル14+財務5）に追加する特徴量グループ。
+#   "margin"       信用取引残高（銘柄別）
+#   "short_sector" 33業種別 空売り比率
+#   "short_pos"    空売り残高報告（大口空売り）
+#   "sector_rel"   同業種の中央値との差
+# 追加すると予測が悪化することもある。`jpstock compare` で比較し、改善が確認できたものだけ入れる。
+groups = []
+
 [backtest]
 top_n = 5               # 保有銘柄数
 rebalance_every = 20    # リバランス間隔（営業日）

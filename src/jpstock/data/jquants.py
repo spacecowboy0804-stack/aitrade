@@ -9,7 +9,8 @@ import logging
 
 import pandas as pd
 
-from .base import DISC_COLS, FIN_COLS, LISTED_COLS, PRICE_COLS, normalize
+from .base import (DISC_COLS, FIN_COLS, LISTED_COLS, MARGIN_COLS, PRICE_COLS, SHORT_POS_COLS,
+                   SHORT_RATIO_COLS, normalize)
 
 log = logging.getLogger(__name__)
 
@@ -70,3 +71,33 @@ class JQuantsProvider:
         if not frames:
             return normalize(pd.DataFrame(), DISC_COLS)
         return normalize(pd.concat(frames, ignore_index=True), DISC_COLS)
+
+    # --- 追加データ（契約プランによっては取得不可。失敗時は空で継続） -------------
+    def _collect(self, label: str, cols: list[str], calls) -> pd.DataFrame:
+        frames = []
+        for key, fn in calls:
+            try:
+                df = fn()
+            except Exception as e:  # noqa: BLE001
+                log.warning("%sを取得できませんでした (%s): %s", label, key, e)
+                return normalize(pd.DataFrame(), cols)
+            if df is not None and not df.empty:
+                frames.append(df)
+        if not frames:
+            return normalize(pd.DataFrame(), cols)
+        return normalize(pd.concat(frames, ignore_index=True), cols)
+
+    def margin(self, codes: list[str], start: str, end: str) -> pd.DataFrame:
+        return self._collect("信用取引残高", MARGIN_COLS, [
+            (c, lambda c=c: self.cli.get_mkt_margin_interest(code=c, from_yyyymmdd=start, to_yyyymmdd=end))
+            for c in codes])
+
+    def short_ratio(self, sectors: list[str], start: str, end: str) -> pd.DataFrame:
+        return self._collect("業種別空売り比率", SHORT_RATIO_COLS, [
+            (s, lambda s=s: self.cli.get_mkt_short_ratio(sector_33_code=s, from_yyyymmdd=start, to_yyyymmdd=end))
+            for s in sectors])
+
+    def short_positions(self, codes: list[str], start: str, end: str) -> pd.DataFrame:
+        return self._collect("空売り残高報告", SHORT_POS_COLS, [
+            (c, lambda c=c: self.cli.get_mkt_short_sale_report(code=c, disclosed_date_from=start, disclosed_date_to=end))
+            for c in codes])

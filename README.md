@@ -27,7 +27,8 @@ J-Quants API のデータを使い、**機械学習による銘柄スコアリ�
 |---|---|
 | `src/jpstock/data/jquants.py` | J-Quants API v2（`jquants-api-client` の `ClientV2`）から取得 |
 | `src/jpstock/data/sample.py` | APIキー無しで試せる合成データ（実在銘柄ではない） |
-| `src/jpstock/features.py` | テクニカル14種 + 財務5種の特徴量、目的変数 |
+| `src/jpstock/features.py` | 特徴量（base: テクニカル14+財務5、追加4グループ）、目的変数 |
+| `src/jpstock/compare.py` | 特徴量グループの追加効果の比較（有意性つき） |
 | `src/jpstock/model.py` | LightGBM、ウォークフォワード学習（パージ付き） |
 | `src/jpstock/backtest.py` | 上位N銘柄等金額、取引コスト込みのバックテスト |
 | `src/jpstock/llm/` | Claude による定性分析・レポート生成 |
@@ -61,6 +62,7 @@ set -a; . ./.env; set +a
 .venv/bin/jpstock validate     # ウォークフォワード検証 + バックテスト → reports/validation.json
 .venv/bin/jpstock score        # 最新スコア + Claude 定性分析 → reports/analyses_*.json
 .venv/bin/jpstock report       # 日次レポート → reports/report_*.md
+.venv/bin/jpstock compare      # 特徴量グループの追加効果を比較 → reports/feature_compare.json
 .venv/bin/jpstock paper rebalance   # 上位銘柄で目標ポートフォリオの注文を予約
 .venv/bin/jpstock paper update      # 予約注文を翌営業日の寄付で約定・評価額更新
 .venv/bin/jpstock paper status
@@ -70,6 +72,30 @@ set -a; . ./.env; set +a
 ```
 
 日次の自動実行は `scripts_daily.sh` を cron 等に登録します（例はファイル内コメント参照）。
+
+## 特徴量
+
+| グループ | 内容 | データ（J-Quants） | 利用開始日 |
+|---|---|---|---|
+| base（常に使用） | 騰落率・ボラティリティ・移動平均乖離・RSI・出来高変化など14種 + ROE・営業利益率・益利回り・純資産利回り・予想増益率 | 株価四本値・財務サマリ | 当日終値／開示の翌営業日 |
+| `margin` | 信用買い残の出来高比、信用倍率(対数)、買い残の約4週前比 | 信用取引残高 `/markets/margin-interest` | 公表日の翌営業日（公表日が無い旧週次データは基準日+3営業日を公表日とみなす） |
+| `short_sector` | 33業種別の空売り比率（5日平均）とその60日平均からの変化 | 業種別空売り比率 `/markets/short-ratio` | 集計日の翌営業日 |
+| `short_pos` | 大口空売り（発行済株式の0.5%以上）の合計比率と報告者数 | 空売り残高報告 `/markets/short-sale-report` | 開示日の翌営業日（最終報告から180日で失効） |
+| `sector_rel` | 騰落率・益利回り・純資産利回り・ROE の同業種中央値との差 | 銘柄一覧の33業種 | — |
+
+投資部門別売買状況（`/equities/investor-types`）は市場区分単位の値で、同じ日の全銘柄が同じ値になり銘柄の順位付けに使えないため対象外としました。
+
+### 追加グループの採用手順
+
+追加グループは**既定ではすべて無効**です。材料を増やすと過学習でかえって予測が悪化することがあるためです。
+
+1. `jpstock fetch` で追加データも取得（契約プランで取れないものは警告を出して空のまま続行）
+2. `jpstock compare` で、base に各グループを1つずつ足した場合と全部足した場合を比較
+3. 判定が「改善（統計的に有意）」のグループだけ `config.toml` の `[features] groups` に追加
+4. `jpstock validate` で再検証
+
+有意性は、重なりの無い日付（20営業日おき）の IC 差から t 値を出し、|t|≥2 で判定します。
+複数のグループを試すほど偶然「有意」に見えるものが出やすくなるので、判定は参考値として扱ってください。
 
 ## 設計上のポイント（バイアス対策）
 
@@ -90,6 +116,12 @@ set -a; . ./.env; set +a
 一方、**ランダムな予測でも 30 銘柄中 5 銘柄・約3年のバックテストでは年率超過リターンが ±10% 程度ばらつきました**。
 バックテストの数値だけで有効性を判断せず、IC の安定性やペーパートレードでの実績を合わせて確認してください。
 （実データでの性能は未検証です。）
+
+特徴量の比較（合成データ、`jpstock compare`）では、信号を埋め込んだ `margin` が IC +0.026 と最も改善しましたが、
+t=+1.35 で「差は不明確」と判定されました。信号を入れていない `short_pos` は IC −0.016 と悪化しています。
+また `margin` は IC が改善したのに年率超過リターンは base より低く（+19.5% 対 +24.5%）、
+バックテスト1本の数字では材料の良し悪しを判断できないことを示しています。
+合成データは信号を意図的に強めにしているため、IC や CAGR の水準そのものに意味はありません。
 
 ## 既知の制約
 

@@ -6,6 +6,12 @@ prices:       Date, Code, O, H, L, C, Vo, Va, AdjFactor, AdjO, AdjH, AdjL, AdjC,
 listed:       Code, CoName, S33Nm, MktNm
 fin_summary:  DiscDate, DiscTime, Code, DocType, Sales, OP, NP, EPS, BPS, Eq, FSales, FOP, FNP, FEPS
 disclosures:  DiscDate, DiscTime, Code, Title   （適時開示タイトル。取得不可なら空）
+margin:       PubDate, Date, Code, ShrtVol, LongVol （信用取引残高。株数）
+short_ratio:  Date, S33, SellExShortVa, ShrtWithResVa, ShrtNoResVa （33業種別 空売り比率の元データ。売買代金）
+short_pos:    DiscDate, CalcDate, Code, SSName, FundName, ShrtPosToSO （空売り残高報告。発行済株式比）
+
+追加データ（margin / short_ratio / short_pos）は契約プランで取得できない場合があり、
+その場合プロバイダは空の DataFrame を返す。
 """
 from __future__ import annotations
 
@@ -15,10 +21,15 @@ import pandas as pd
 
 PRICE_COLS = ["Date", "Code", "O", "H", "L", "C", "Vo", "Va",
               "AdjFactor", "AdjO", "AdjH", "AdjL", "AdjC", "AdjVo"]
-LISTED_COLS = ["Code", "CoName", "S33Nm", "MktNm"]
+LISTED_COLS = ["Code", "CoName", "S33", "S33Nm", "MktNm"]
 FIN_COLS = ["DiscDate", "DiscTime", "Code", "DocType", "Sales", "OP", "NP",
             "EPS", "BPS", "Eq", "FSales", "FOP", "FNP", "FEPS"]
 DISC_COLS = ["DiscDate", "DiscTime", "Code", "Title"]
+MARGIN_COLS = ["PubDate", "Date", "Code", "ShrtVol", "LongVol"]
+SHORT_RATIO_COLS = ["Date", "S33", "SellExShortVa", "ShrtWithResVa", "ShrtNoResVa"]
+SHORT_POS_COLS = ["DiscDate", "CalcDate", "Code", "SSName", "FundName", "ShrtPosToSO"]
+DATE_FIELDS = {"Date", "DiscDate", "PubDate", "CalcDate"}
+STR_FIELDS = {"Code", "CoName", "S33", "S33Nm", "MktNm", "DocType", "DiscTime", "Title", "SSName", "FundName"}
 
 
 class DataProvider(Protocol):
@@ -32,6 +43,12 @@ class DataProvider(Protocol):
 
     def disclosures(self, codes: list[str], start: str, end: str) -> pd.DataFrame: ...
 
+    def margin(self, codes: list[str], start: str, end: str) -> pd.DataFrame: ...
+
+    def short_ratio(self, sectors: list[str], start: str, end: str) -> pd.DataFrame: ...
+
+    def short_positions(self, codes: list[str], start: str, end: str) -> pd.DataFrame: ...
+
 
 def normalize(df: pd.DataFrame, cols: list[str]) -> pd.DataFrame:
     """不足列を NaN で補い、列順を揃え、数値・日付型に変換する。"""
@@ -41,9 +58,9 @@ def normalize(df: pd.DataFrame, cols: list[str]) -> pd.DataFrame:
             df[c] = pd.NA
     df = df[cols]
     for c in df.columns:
-        if c in ("Date", "DiscDate"):
+        if c in DATE_FIELDS:
             df[c] = pd.to_datetime(df[c], errors="coerce")
-        elif c in ("Code", "CoName", "S33Nm", "MktNm", "DocType", "DiscTime", "Title"):
+        elif c in STR_FIELDS:
             df[c] = df[c].astype("string")
         else:
             df[c] = pd.to_numeric(df[c], errors="coerce")

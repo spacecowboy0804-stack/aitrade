@@ -11,7 +11,7 @@ import pandas as pd
 from . import backtest, model
 from .config import Config
 from .data import get_provider
-from .features import build_dataset
+from .features import build_dataset, feature_list, group_coverage
 from .store import Store
 
 log = logging.getLogger(__name__)
@@ -39,7 +39,13 @@ def fetch(cfg: Config, end: str | None = None) -> dict:
     n_p = st.upsert("prices", prov.prices(codes, cfg.data.start_date, end))
     n_f = st.upsert("fin_summary", prov.fin_summary(codes))
     n_d = st.upsert("disclosures", prov.disclosures(codes, cfg.data.start_date, end))
-    return {"codes": len(codes), "listed": n_l, "prices": n_p, "fin_summary": n_f, "disclosures": n_d}
+    listed = st.read("listed")
+    sectors = sorted(listed["S33"].dropna().astype(str).unique()) if "S33" in listed.columns else []
+    n_m = st.upsert("margin", prov.margin(codes, cfg.data.start_date, end))
+    n_s = st.upsert("short_ratio", prov.short_ratio(sectors, cfg.data.start_date, end)) if sectors else 0
+    n_sp = st.upsert("short_pos", prov.short_positions(codes, cfg.data.start_date, end))
+    return {"codes": len(codes), "listed": n_l, "prices": n_p, "fin_summary": n_f, "disclosures": n_d,
+            "margin": n_m, "short_ratio": n_s, "short_pos": n_sp}
 
 
 def load(cfg: Config) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
@@ -50,11 +56,27 @@ def load(cfg: Config) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.Data
     return prices, st.read("fin_summary"), st.read("listed"), st.read("disclosures")
 
 
+def load_extra(cfg: Config, listed: pd.DataFrame) -> dict:
+    st = _store(cfg)
+    return {"listed": listed, "margin": st.read("margin"), "short_ratio": st.read("short_ratio"),
+            "short_pos": st.read("short_pos")}
+
+
+def dataset(cfg: Config) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    prices, fin, listed, disc = load(cfg)
+    ds = build_dataset(prices, fin, cfg.model.horizon, load_extra(cfg, listed))
+    cov = group_coverage(ds)
+    for g in cfg.features.groups:
+        if cov.get(g, 0) == 0:
+            log.warning("特徴量グループ %s のデータがありません（全て欠損として学習します）", g)
+    return ds, prices, fin, listed, disc
+
+
 def validate(cfg: Config) -> dict:
-    prices, fin, _, _ = load(cfg)
+    ds, prices, _, _, _ = dataset(cfg)
     m = cfg.model
-    ds = build_dataset(prices, fin, m.horizon)
-    wf = model.walk_forward(ds, m.horizon, m.train_window, m.retrain_every, m.min_train_dates)
+    feats = feature_list(cfg.features.groups)
+    wf = model.walk_forward(ds, m.horizon, m.train_window, m.retrain_every, m.min_train_dates, feats)
     curve, stats = backtest.run(wf.predictions, prices, cfg.backtest.top_n,
                                 cfg.backtest.rebalance_every, cfg.backtest.cost_bps)
     summary = wf.summary()
@@ -62,16 +84,17 @@ def validate(cfg: Config) -> dict:
     st.write("predictions", wf.predictions)
     st.write("ic", wf.ic.rename("ic").reset_index().rename(columns={"index": "Date"}))
     st.write("bt_curve", curve.reset_index().rename(columns={"index": "Date"}))
-    result = {"walk_forward": summary, "backtest": stats}
+    result = {"walk_forward": summary, "backtest": stats,
+              "feature_groups": ["base"] + list(cfg.features.groups), "n_features": len(feats)}
     with open(_out(cfg, "validation.json"), "w", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False, indent=2)
     return result
 
 
 def score(cfg: Config, use_llm: bool | None = None) -> tuple[pd.DataFrame, dict]:
-    prices, fin, listed, disc = load(cfg)
-    ds = build_dataset(prices, fin, cfg.model.horizon)
-    scores, imp = model.score_latest(ds, cfg.model.horizon, cfg.model.train_window)
+    ds, prices, fin, listed, disc = dataset(cfg)
+    scores, imp = model.score_latest(ds, cfg.model.horizon, cfg.model.train_window,
+                                     feature_list(cfg.features.groups))
     st = _store(cfg)
     st.write("importance", imp.rename("gain").reset_index().rename(columns={"index": "feature"}))
 
@@ -90,6 +113,20 @@ def score(cfg: Config, use_llm: bool | None = None) -> tuple[pd.DataFrame, dict]
     with open(_out(cfg, f"analyses_{d}.json"), "w", encoding="utf-8") as f:
         json.dump(analyses, f, ensure_ascii=False, indent=2)
     return scores, analyses
+
+
+def compare_features(cfg: Config, groups: list[str] | None = None) -> tuple[pd.DataFrame, dict]:
+    from . import compare
+
+    ds, prices, *_ = dataset(cfg)
+    m, b = cfg.model, cfg.backtest
+    res, meta = compare.run(ds, prices, m.horizon, m.train_window, m.retrain_every, m.min_train_dates,
+                            b.top_n, b.rebalance_every, b.cost_bps, groups)
+    _store(cfg).write("feature_compare", res)
+    with open(_out(cfg, "feature_compare.json"), "w", encoding="utf-8") as f:
+        json.dump({"results": res.to_dict(orient="records"), **meta}, f, ensure_ascii=False, indent=2,
+                  default=str)
+    return res, meta
 
 
 def _has_claude_credentials() -> bool:

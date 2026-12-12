@@ -125,6 +125,22 @@ with tab2:
             st.markdown("**予測精度（IC: 予測順位と実績リターン順位の相関）60日移動平均**")
             st.altair_chart(line(ic.dropna(), "Date", {"ic_60": "IC 60日移動平均"}, "IC", ".3f"),
                             width="stretch")
+        cmp_path = cfg.reports_dir / "feature_compare.json"
+        if cmp_path.exists():
+            cmp = json.loads(cmp_path.read_text(encoding="utf-8"))
+            st.subheader("特徴量グループの比較（jpstock compare）")
+            res = pd.DataFrame(cmp["results"])
+            res["t_stat"] = pd.to_numeric(res["t_stat"], errors="coerce")
+            st.dataframe(res[["variant", "n_features", "ic_mean", "ic_diff_vs_base", "t_stat", "n_independent",
+                              "excess_annual_return", "verdict"]].rename(columns={
+                "variant": "構成", "n_features": "特徴量数", "ic_mean": "平均IC", "ic_diff_vs_base": "ICの差(対base)",
+                "t_stat": "t値", "n_independent": "独立な比較日数", "excess_annual_return": "年率超過リターン",
+                "verdict": "判定"}).style.format({"平均IC": "{:+.4f}", "ICの差(対base)": "{:+.4f}", "t値": "{:+.2f}",
+                                               "年率超過リターン": "{:+.1%}"}, na_rep=""),
+                hide_index=True, width="stretch")
+            st.caption(cmp["note"] + f"　現在の設定で使用中: base + {cfg.features.groups or 'なし'}")
+            for g, why in cmp.get("skipped", {}).items():
+                st.caption(f"スキップ: {g} — {why}")
         st.info("バックテストは過去データによる模擬結果です。将来の成果を保証しません。"
                 "Claude の定性分析は先読みバイアスを避けるためバックテストには含めていません。")
 

@@ -8,9 +8,13 @@ from pathlib import Path
 import pandas as pd
 
 DATE_COLS = {"prices": ["Date"], "fin_summary": ["DiscDate"], "disclosures": ["DiscDate"],
+             "margin": ["PubDate", "Date"], "short_ratio": ["Date"], "short_pos": ["DiscDate", "CalcDate"],
              "scores": ["Date"], "predictions": ["Date"]}
 KEYS = {"prices": ["Date", "Code"], "fin_summary": ["DiscDate", "DiscTime", "Code", "DocType"],
-        "listed": ["Code"], "disclosures": ["DiscDate", "DiscTime", "Code", "Title"]}
+        "listed": ["Code"], "disclosures": ["DiscDate", "DiscTime", "Code", "Title"],
+        "margin": ["Date", "Code"], "short_ratio": ["Date", "S33"],
+        "short_pos": ["DiscDate", "CalcDate", "Code", "SSName", "FundName"]}
+STR_COLS = ["Code", "S33"]
 
 
 class Store:
@@ -59,6 +63,7 @@ class Store:
         for c in DATE_COLS.get(table, []):
             if c in df.columns:
                 df[c] = pd.to_datetime(df[c])
-        if "Code" in df.columns:
-            df["Code"] = df["Code"].astype(str)
+        for c in STR_COLS:
+            if c in df.columns:
+                df[c] = df[c].astype(str)
         return df

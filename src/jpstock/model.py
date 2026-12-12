@@ -21,10 +21,10 @@ PARAMS = dict(
 NUM_ROUNDS = 200
 
 
-def fit(train: pd.DataFrame) -> lgb.Booster:
+def fit(train: pd.DataFrame, features: list[str] = FEATURES) -> lgb.Booster:
     t = train.dropna(subset=["target"])
     params = dict(PARAMS, min_data_in_leaf=min(PARAMS["min_data_in_leaf"], max(20, len(t) // 10)))
-    return lgb.train(params, lgb.Dataset(t[FEATURES], t["target"]), num_boost_round=NUM_ROUNDS)
+    return lgb.train(params, lgb.Dataset(t[features], t["target"]), num_boost_round=NUM_ROUNDS)
 
 
 @dataclass
@@ -44,7 +44,8 @@ class WalkForwardResult:
 
 
 def walk_forward(ds: pd.DataFrame, horizon: int, train_window: int,
-                 retrain_every: int, min_train_dates: int) -> WalkForwardResult:
+                 retrain_every: int, min_train_dates: int,
+                 features: list[str] = FEATURES) -> WalkForwardResult:
     """期間をずらしながら学習→翌期間を予測し、アウトオブサンプル予測のみを集める。
 
     学習データは「予測開始日の horizon+1 営業日前まで」に限定する（パージ）。
@@ -61,11 +62,11 @@ def walk_forward(ds: pd.DataFrame, horizon: int, train_window: int,
         train = ds[ds["Date"].isin(tr_dates)]
         if train["target"].notna().sum() < 200:
             continue
-        m = fit(train)
+        m = fit(train, features)
         test = ds[ds["Date"].isin(te_dates)].copy()
-        test["pred"] = m.predict(test[FEATURES])
+        test["pred"] = m.predict(test[features])
         preds.append(test[["Date", "Code", "pred", "fwd_ret"]])
-        log.info("walk-forward: train<=%s predict %s..%s",
+        log.debug("walk-forward: train<=%s predict %s..%s",
                  pd.Timestamp(tr_dates[-1]).date(), pd.Timestamp(te_dates[0]).date(),
                  pd.Timestamp(te_dates[-1]).date())
     if not preds:
@@ -76,13 +77,14 @@ def walk_forward(ds: pd.DataFrame, horizon: int, train_window: int,
     return WalkForwardResult(p, ic)
 
 
-def score_latest(ds: pd.DataFrame, horizon: int, train_window: int) -> tuple[pd.DataFrame, pd.Series]:
+def score_latest(ds: pd.DataFrame, horizon: int, train_window: int,
+                 features: list[str] = FEATURES) -> tuple[pd.DataFrame, pd.Series]:
     """直近までのデータで学習し、最新日の全銘柄をスコアリングする。"""
     dates = np.sort(ds["Date"].unique())
     labeled = ds.dropna(subset=["target"])
     lab_dates = np.sort(labeled["Date"].unique())[-train_window:]
-    m = fit(labeled[labeled["Date"].isin(lab_dates)])
+    m = fit(labeled[labeled["Date"].isin(lab_dates)], features)
     latest = ds[ds["Date"] == dates[-1]].copy()
-    latest["ml_score"] = pd.Series(m.predict(latest[FEATURES]), index=latest.index).rank(pct=True)
-    imp = pd.Series(m.feature_importance("gain"), index=FEATURES).sort_values(ascending=False)
-    return latest[["Date", "Code", "ml_score"] + FEATURES].sort_values("ml_score", ascending=False), imp
+    latest["ml_score"] = pd.Series(m.predict(latest[features]), index=latest.index).rank(pct=True)
+    imp = pd.Series(m.feature_importance("gain"), index=features).sort_values(ascending=False)
+    return latest[["Date", "Code", "ml_score"] + features].sort_values("ml_score", ascending=False), imp

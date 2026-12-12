@@ -5,6 +5,7 @@
   jpstock validate              # ウォークフォワード検証 + バックテスト
   jpstock score                 # 最新スコア + Claude 定性分析
   jpstock report                # 日次レポート生成
+  jpstock compare               # 特徴量グループの追加効果を比較
   jpstock paper update|rebalance|status
   jpstock daily                 # 日次バッチ（fetch→paper update→score→paper rebalance→report）
 """
@@ -14,6 +15,8 @@ import argparse
 import json
 import logging
 import sys
+
+import pandas as pd
 
 from . import pipeline
 from .config import load_config
@@ -35,6 +38,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("validate")
     sub.add_parser("score")
     sub.add_parser("report")
+    cp = sub.add_parser("compare", help="特徴量グループの追加効果を比較")
+    cp.add_argument("--groups", nargs="*", help="比較するグループ（省略時は全て）")
     p = sub.add_parser("paper")
     p.add_argument("action", choices=["update", "rebalance", "status"])
     d = sub.add_parser("daily")
@@ -68,6 +73,17 @@ def main(argv: list[str] | None = None) -> int:
                 files = sorted(glob.glob(str(cfg.reports_dir / "analyses_*.json")))
                 analyses = json.load(open(files[-1], encoding="utf-8")) if files else {}
             print(pipeline.report(cfg, scores, analyses, use_llm))
+        elif args.cmd == "compare":
+            res, meta = pipeline.compare_features(cfg, args.groups)
+            show = res.assign(**{c: res[c].map(lambda v: f"{v:+.4f}") for c in ["ic_mean", "ic_diff_vs_base"]},
+                              excess_annual_return=res["excess_annual_return"].map(lambda v: f"{v:+.1%}"),
+                              t_stat=res["t_stat"].map(lambda v: "" if pd.isna(v) else f"{v:+.2f}"))
+            print(show[["variant", "n_features", "ic_mean", "ic_diff_vs_base", "t_stat", "n_independent",
+                        "excess_annual_return", "verdict"]].to_string(index=False))
+            for g, why in meta["skipped"].items():
+                print(f"スキップ: {g} — {why}")
+            print("\n" + meta["note"])
+            print("結果: reports/feature_compare.json。採用するグループは config.toml の [features] groups に追加してください。")
         elif args.cmd == "paper":
             if args.action == "update":
                 _print(pipeline.paper_update(cfg))

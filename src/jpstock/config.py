@@ -24,6 +24,12 @@ class ModelConfig:
 
 
 @dataclass
+class FeatureConfig:
+    # base（テクニカル+財務）に追加するグループ。`jpstock compare` で効果を確かめてから有効化する
+    groups: list[str] = field(default_factory=list)
+
+
+@dataclass
 class BacktestConfig:
     top_n: int = 5
     rebalance_every: int = 20
@@ -50,6 +56,7 @@ class LLMConfig:
 class Config:
     data: DataConfig = field(default_factory=DataConfig)
     model: ModelConfig = field(default_factory=ModelConfig)
+    features: FeatureConfig = field(default_factory=FeatureConfig)
     backtest: BacktestConfig = field(default_factory=BacktestConfig)
     paper: PaperConfig = field(default_factory=PaperConfig)
     llm: LLMConfig = field(default_factory=LLMConfig)
@@ -73,6 +80,7 @@ def load_config(path: str | Path = "config.toml") -> Config:
     return Config(
         data=DataConfig(**raw.get("data", {})),
         model=ModelConfig(**raw.get("model", {})),
+        features=FeatureConfig(**raw.get("features", {})),
         backtest=BacktestConfig(**raw.get("backtest", {})),
         paper=PaperConfig(**raw.get("paper", {})),
         llm=LLMConfig(**raw.get("llm", {})),
