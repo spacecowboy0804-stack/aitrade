@@ -1,0 +1,107 @@
+# jpstock-ai — AIを活用した日本株 投資情報システム
+
+J-Quants API のデータを使い、**機械学習による銘柄スコアリング**、**Claude による定性分析・日次レポート**、
+**ウォークフォワード検証とバックテスト**、**ペーパートレード（仮想売買）**、**Streamlit ダッシュボード**を
+一通り備えた投資判断支援システムです。
+
+> ⚠️ 本システムは投資判断の補助を目的としたもので、投資助言ではありません。実際の発注機能はありません。
+> バックテストの結果は将来の成果を保証しません。
+
+## 全体構成
+
+```
+ J-Quants API v2 ──┐                         ┌─> ウォークフォワード検証(IC) ─> バックテスト
+ (株価/財務/適時開示) ├─> SQLite ─> 特徴量生成 ─┤
+ 合成データ(sample) ─┘    (data/)   (先読み防止) └─> LightGBM 最新スコア
+                                                        │
+                                       上位K銘柄 ─> Claude 定性分析（構造化出力・キャッシュ）
+                                                        │
+                                       総合スコア = MLスコア + 重み × センチメント
+                                                        │
+                                ┌───────────────────────┼─────────────────────┐
+                        ペーパートレード            日次レポート(Claude)      Streamlit
+                     (翌営業日寄付で約定)          reports/report_*.md       ダッシュボード
+```
+
+| モジュール | 役割 |
+|---|---|
+| `src/jpstock/data/jquants.py` | J-Quants API v2（`jquants-api-client` の `ClientV2`）から取得 |
+| `src/jpstock/data/sample.py` | APIキー無しで試せる合成データ（実在銘柄ではない） |
+| `src/jpstock/features.py` | テクニカル14種 + 財務5種の特徴量、目的変数 |
+| `src/jpstock/model.py` | LightGBM、ウォークフォワード学習（パージ付き） |
+| `src/jpstock/backtest.py` | 上位N銘柄等金額、取引コスト込みのバックテスト |
+| `src/jpstock/llm/` | Claude による定性分析・レポート生成 |
+| `src/jpstock/paper.py` | ペーパートレード（単元株・分割・資金不足を考慮） |
+| `app/dashboard.py` | Streamlit ダッシュボード |
+
+## セットアップ
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -e ".[dev]"
+cp .env.example .env   # JQUANTS_API_KEY / ANTHROPIC_API_KEY を記入
+set -a; . ./.env; set +a
+```
+
+- **J-Quants**: https://jpx-jquants.com/ で登録し、ダッシュボードで API キーを発行。取得可能な期間・データ種別
+  （適時開示 `td/list` など）は契約プランにより異なります。プランで取れない期間は `config.toml` の `start_date` を調整してください。
+- **Claude**: `ant auth login`（ブラウザでサインイン）または `ANTHROPIC_API_KEY` を設定。
+  未設定の場合、定性分析はスキップされ、レポートはテンプレート版になります。
+
+## 使い方
+
+```bash
+# まずは合成データで動作確認（APIキー不要）
+.venv/bin/jpstock --provider sample --no-llm fetch
+.venv/bin/jpstock --provider sample --no-llm validate
+.venv/bin/jpstock --provider sample --no-llm score
+
+# 実データ
+.venv/bin/jpstock fetch        # データ取得（config.toml の codes、空ならプライム全銘柄）
+.venv/bin/jpstock validate     # ウォークフォワード検証 + バックテスト → reports/validation.json
+.venv/bin/jpstock score        # 最新スコア + Claude 定性分析 → reports/analyses_*.json
+.venv/bin/jpstock report       # 日次レポート → reports/report_*.md
+.venv/bin/jpstock paper rebalance   # 上位銘柄で目標ポートフォリオの注文を予約
+.venv/bin/jpstock paper update      # 予約注文を翌営業日の寄付で約定・評価額更新
+.venv/bin/jpstock paper status
+.venv/bin/jpstock daily        # 日次バッチ: fetch → paper update → score → paper rebalance → report
+
+.venv/bin/streamlit run app/dashboard.py   # ダッシュボード
+```
+
+日次の自動実行は `scripts_daily.sh` を cron 等に登録します（例はファイル内コメント参照）。
+
+## 設計上のポイント（バイアス対策）
+
+| 論点 | 対策 |
+|---|---|
+| 財務データの先読み | 開示日の**翌営業日**から利用（引け後開示を考慮） |
+| 約定価格の楽観 | シグナルは当日終値で判定し、**翌営業日寄付**で約定（バックテスト・ペーパー共通） |
+| 学習・検証期間の重複 | ウォークフォワードで学習末尾と予測開始の間に `horizon+1` 日の空き（パージ） |
+| 過学習 | 浅い木（葉4）、葉の最小サンプル大、学習回数少なめ。特徴量は日次の銘柄間順位に正規化 |
+| **LLM の先読み** | Claude は学習時点までの世界知識を持つため、過去日付で分析させると未来を知った評価になる。**定性分析はバックテストに含めず**、ライブ（ペーパートレード）でのみ使用 |
+| LLM の幻覚 | 入力データのみに基づくよう指示し、根拠項目 `evidence` と不明点 `unknowns` を必須出力（JSON スキーマで強制） |
+| 株式分割 | 収益計算は調整後価格、ペーパーの保有株数は `AdjFactor` で補正 |
+
+## 合成データでの検証結果（参考）
+
+合成データには「ROE が高い銘柄ほど将来リターンがわずかに高い」構造を埋め込んであり、
+モデルはこれを最重要特徴量として学習しました（平均 IC 約 0.02〜0.03）。
+一方、**ランダムな予測でも 30 銘柄中 5 銘柄・約3年のバックテストでは年率超過リターンが ±10% 程度ばらつきました**。
+バックテストの数値だけで有効性を判断せず、IC の安定性やペーパートレードでの実績を合わせて確認してください。
+（実データでの性能は未検証です。）
+
+## 既知の制約
+
+- 配当は考慮していません（トータルリターンを過小評価）
+- EPS/BPS は開示時点の株数基準のため、開示後に分割があると次回開示まで PER/PBR 系指標が歪みます
+- 取引コストは片道一律 `cost_bps` の近似。マーケットインパクト・値幅制限による約定不能は考慮していません
+- 財務の四半期データは累計値のため、ROE は会社予想（通期）を優先して計算しています
+- ペーパートレードの注文は成行のみ。ストップ高/安で寄らない場合も始値で約定扱い
+
+## テスト
+
+```bash
+.venv/bin/pytest -q
+```
+Claude 呼び出しはモックで検証しています（API 料金は発生しません）。

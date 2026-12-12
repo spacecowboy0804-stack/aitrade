@@ -1,0 +1,91 @@
+"""コマンドラインインターフェース。
+
+例:
+  jpstock fetch                 # データ取得
+  jpstock validate              # ウォークフォワード検証 + バックテスト
+  jpstock score                 # 最新スコア + Claude 定性分析
+  jpstock report                # 日次レポート生成
+  jpstock paper update|rebalance|status
+  jpstock daily                 # 日次バッチ（fetch→paper update→score→paper rebalance→report）
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import sys
+
+from . import pipeline
+from .config import load_config
+
+
+def _print(obj) -> None:
+    print(json.dumps(obj, ensure_ascii=False, indent=2, default=str))
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="jpstock", description="AI 日本株 投資情報システム")
+    ap.add_argument("-c", "--config", default="config.toml")
+    ap.add_argument("--provider", help="config の data.provider を上書き (jquants / sample)")
+    ap.add_argument("--no-llm", action="store_true", help="Claude を使わない")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    f = sub.add_parser("fetch")
+    f.add_argument("--end", help="取得終了日 YYYY-MM-DD")
+    sub.add_parser("validate")
+    sub.add_parser("score")
+    sub.add_parser("report")
+    p = sub.add_parser("paper")
+    p.add_argument("action", choices=["update", "rebalance", "status"])
+    d = sub.add_parser("daily")
+    d.add_argument("--end", help="取得終了日 YYYY-MM-DD")
+    args = ap.parse_args(argv)
+
+    logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING,
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    cfg = load_config(args.config)
+    if args.provider:
+        cfg.data.provider = args.provider
+    use_llm = False if args.no_llm else None
+
+    try:
+        if args.cmd == "fetch":
+            _print(pipeline.fetch(cfg, args.end))
+        elif args.cmd == "validate":
+            _print(pipeline.validate(cfg))
+        elif args.cmd == "score":
+            scores, analyses = pipeline.score(cfg, use_llm)
+            print(scores[["Code", "ml_score", "sentiment", "final_score"]].head(15).to_string(index=False))
+            if analyses:
+                print(f"\n定性分析: {len(analyses)} 銘柄（reports/analyses_*.json）")
+        elif args.cmd == "report":
+            st = pipeline._store(cfg)
+            scores = st.read("scores")
+            if scores.empty:
+                scores, analyses = pipeline.score(cfg, use_llm)
+            else:
+                import glob
+                files = sorted(glob.glob(str(cfg.reports_dir / "analyses_*.json")))
+                analyses = json.load(open(files[-1], encoding="utf-8")) if files else {}
+            print(pipeline.report(cfg, scores, analyses, use_llm))
+        elif args.cmd == "paper":
+            if args.action == "update":
+                _print(pipeline.paper_update(cfg))
+            elif args.action == "rebalance":
+                print(pipeline.paper_rebalance(cfg).to_string(index=False))
+            else:
+                _print(pipeline.paper_status(cfg))
+        elif args.cmd == "daily":
+            _print(pipeline.fetch(cfg, args.end))
+            _print(pipeline.paper_update(cfg))
+            scores, analyses = pipeline.score(cfg, use_llm)
+            print(pipeline.paper_rebalance(cfg).to_string(index=False))
+            print(pipeline.report(cfg, scores, analyses, use_llm))
+    except RuntimeError as e:
+        print(f"エラー: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

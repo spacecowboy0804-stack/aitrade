@@ -1,0 +1,38 @@
+# ===== jpstock-ai 設定ファイル =====
+
+[data]
+# "jquants" = J-Quants API v2（要 JQUANTS_API_KEY）
+# "sample"  = 動作確認用の合成データ（実在銘柄ではありません）
+provider = "jquants"
+db_path = "data/jpstock.db"
+# 取得開始日（J-Quants の契約プランで取得可能な期間に合わせてください）
+start_date = "2021-01-01"
+# 対象銘柄。空なら universe_market の全銘柄（銘柄数が多いと取得に時間がかかります）
+codes = ["72030", "67580", "83060", "99840", "60980", "80350", "94320", "69200", "45680", "70110",
+         "80580", "40630", "65010", "62730", "69540", "79740", "80010", "94330", "45020", "87660"]
+# codes が空のときに使う市場区分コード（0111=プライム）
+universe_market = "0111"
+
+[model]
+horizon = 20            # 予測対象: 何営業日先のリターンか
+train_window = 500      # 学習に使う営業日数
+retrain_every = 20      # 何営業日ごとに再学習するか（ウォークフォワード）
+min_train_dates = 120   # 最初の学習に必要な最低営業日数
+
+[backtest]
+top_n = 5               # 保有銘柄数
+rebalance_every = 20    # リバランス間隔（営業日）
+cost_bps = 10           # 片道取引コスト（bps）
+
+[paper]
+initial_cash = 10000000 # 初期資金（円）
+top_n = 5
+lot_size = 100          # 単元株数
+
+[llm]
+enabled = true
+model = "claude-opus-5-5"
+effort = "medium"
+analyze_top_k = 5       # 定性分析を行う上位銘柄数（コスト制御）
+# ML スコア(0-1) に加える定性センチメント(-1〜1) の重み。0 で ML のみ
+sentiment_weight = 0.1
