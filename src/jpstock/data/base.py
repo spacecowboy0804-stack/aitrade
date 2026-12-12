@@ -67,10 +67,10 @@ def normalize(df: pd.DataFrame, cols: list[str]) -> pd.DataFrame:
     return df
 
 
-def get_provider(name: str) -> DataProvider:
+def get_provider(name: str, requests_per_minute: float = 5) -> DataProvider:
     if name == "jquants":
         from .jquants import JQuantsProvider
-        return JQuantsProvider()
+        return JQuantsProvider(requests_per_minute)
     if name == "sample":
         from .sample import SampleProvider
         return SampleProvider()

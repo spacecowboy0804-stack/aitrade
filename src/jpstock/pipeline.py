@@ -26,26 +26,110 @@ def _out(cfg: Config, name: str) -> str:
     return str(cfg.reports_dir / name)
 
 
+FLUSH_EVERY = 5  # 何銘柄ごとに DB へ途中保存するか
+
+
+class PlanUnavailable(Exception):
+    """契約プランでは取得できないデータ。"""
+
+
+def _is_plan_error(e: Exception) -> bool:
+    """400/401/403 で、本文が契約・権限に関するものなら「プラン外」とみなす。"""
+    resp = getattr(e, "response", None)
+    code = getattr(resp, "status_code", None)
+    return code in (400, 401, 403)
+
+
+def _fetch_dataset(st: Store, label: str, table: str, keys: list[str], call, rng: str,
+                   required: bool) -> int:
+    """keys（銘柄や業種）を 1 つずつ取得し、FLUSH_EVERY ごとに保存する。
+
+    取得済み（fetch_log に同じ期間で記録あり）のキーは飛ばすので、中断しても続きから再開できる。
+    """
+    done_log = st.read("fetch_log")
+    done = set()
+    if not done_log.empty:
+        d = done_log[(done_log["dataset"] == table) & (done_log["range"] == rng)]
+        done = set(d["key"].astype(str))
+    todo = [k for k in keys if k not in done]
+    if not todo:
+        log.info("%s: 取得済み（%d件）", label, len(keys))
+        return 0
+    log.info("%s: %d件を取得します（取得済み %d件はスキップ）", label, len(todo), len(keys) - len(todo))
+    buf, buf_keys, total = [], [], 0
+
+    def flush():
+        nonlocal buf, buf_keys, total
+        if buf:
+            df = pd.concat([b for b in buf if not b.empty], ignore_index=True) if any(not b.empty for b in buf) else pd.DataFrame()
+            if not df.empty:
+                st.upsert(table, df)
+                total += len(df)
+        if buf_keys:
+            row = pd.DataFrame({"dataset": table, "key": buf_keys, "range": rng})
+            old = st.read("fetch_log")
+            st.write("fetch_log", pd.concat([old, row], ignore_index=True) if not old.empty else row)
+        buf, buf_keys = [], []
+
+    for i, k in enumerate(todo, 1):
+        try:
+            buf.append(call(k))
+        except Exception as e:  # noqa: BLE001
+            flush()  # ここまでの分は保存する
+            if _is_plan_error(e):
+                msg = f"{label}は取得できませんでした（契約プラン外の可能性）: {e}"
+                if required:
+                    raise RuntimeError(msg) from e
+                log.warning(msg)
+                return total
+            raise
+        buf_keys.append(k)
+        log.info("%s: %d/%d %s", label, i, len(todo), k)
+        if i % FLUSH_EVERY == 0:
+            flush()
+    flush()
+    return total
+
+
 def fetch(cfg: Config, end: str | None = None) -> dict:
-    prov = get_provider(cfg.data.provider)
+    prov = get_provider(cfg.data.provider, cfg.data.requests_per_minute)
     if cfg.data.provider == "sample" or not cfg.data.codes:
         codes = prov.universe(cfg.data.universe_market)  # 合成データは独自の銘柄コード
     else:
-        codes = cfg.data.codes
-    end = end or date.today().strftime("%Y-%m-%d")
+        codes = list(cfg.data.codes)
+    start = cfg.data.start_date
+    end = end or cfg.data.end_date or date.today().strftime("%Y-%m-%d")
+    rng = f"{start}~{end}"
     st = _store(cfg)
     st.write("meta_provider", pd.DataFrame({"provider": [cfg.data.provider]}))
-    n_l = st.upsert("listed", prov.listed(codes))
-    n_p = st.upsert("prices", prov.prices(codes, cfg.data.start_date, end))
-    n_f = st.upsert("fin_summary", prov.fin_summary(codes))
-    n_d = st.upsert("disclosures", prov.disclosures(codes, cfg.data.start_date, end))
-    listed = st.read("listed")
-    sectors = sorted(listed["S33"].dropna().astype(str).unique()) if "S33" in listed.columns else []
-    n_m = st.upsert("margin", prov.margin(codes, cfg.data.start_date, end))
-    n_s = st.upsert("short_ratio", prov.short_ratio(sectors, cfg.data.start_date, end)) if sectors else 0
-    n_sp = st.upsert("short_pos", prov.short_positions(codes, cfg.data.start_date, end))
-    return {"codes": len(codes), "listed": n_l, "prices": n_p, "fin_summary": n_f, "disclosures": n_d,
-            "margin": n_m, "short_ratio": n_s, "short_pos": n_sp}
+
+    n_datasets = 2 + (4 if cfg.data.fetch_extras else 0)
+    if cfg.data.provider == "jquants":
+        est = (len(codes) * n_datasets + 20) / cfg.data.requests_per_minute * 1.1
+        log.warning("最大およそ %.0f 分かかります（%d銘柄、上限 %g リクエスト/分）。"
+                    "中断しても、もう一度実行すれば続きから再開します。", est, len(codes),
+                    cfg.data.requests_per_minute)
+
+    out = {"codes": len(codes), "range": rng}
+    out["listed"] = st.upsert("listed", prov.listed(codes))
+    out["prices"] = _fetch_dataset(st, "株価", "prices", codes,
+                                   lambda c: prov.prices([c], start, end), rng, required=True)
+    out["fin_summary"] = _fetch_dataset(st, "財務サマリ", "fin_summary", codes,
+                                        lambda c: prov.fin_summary([c]), rng, required=False)
+    if cfg.data.fetch_extras:
+        out["disclosures"] = _fetch_dataset(st, "適時開示", "disclosures", codes,
+                                            lambda c: prov.disclosures([c], start, end), rng, required=False)
+        out["margin"] = _fetch_dataset(st, "信用取引残高", "margin", codes,
+                                       lambda c: prov.margin([c], start, end), rng, required=False)
+        listed = st.read("listed")
+        sectors = sorted(listed["S33"].dropna().astype(str).unique()) if "S33" in listed.columns else []
+        out["short_ratio"] = _fetch_dataset(st, "業種別空売り比率", "short_ratio", sectors,
+                                            lambda s: prov.short_ratio([s], start, end), rng, required=False)
+        out["short_pos"] = _fetch_dataset(st, "空売り残高報告", "short_pos", codes,
+                                          lambda c: prov.short_positions([c], start, end), rng, required=False)
+    if hasattr(prov, "session"):
+        out["api_requests"] = prov.session.count
+    return out
 
 
 def load(cfg: Config) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:

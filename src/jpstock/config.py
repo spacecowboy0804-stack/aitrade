@@ -11,6 +11,9 @@ class DataConfig:
     provider: str = "jquants"
     db_path: str = "data/jpstock.db"
     start_date: str = "2021-01-01"
+    end_date: str = ""                 # 空なら今日
+    requests_per_minute: float = 5     # J-Quants の契約プランの上限（Free 5 / Light 60 / Standard 120 / Premium 500）
+    fetch_extras: bool = True          # 信用残・空売りなどの追加データも取得するか
     codes: list[str] = field(default_factory=list)
     universe_market: str = "0111"
 
@@ -76,7 +79,7 @@ def load_config(path: str | Path = "config.toml") -> Config:
     path = Path(path)
     if not path.exists():
         return Config(base_dir=path.resolve().parent)
-    raw = tomllib.loads(path.read_text(encoding="utf-8"))
+    raw = tomllib.loads(path.read_text(encoding="utf-8-sig"))  # BOM 付きでも読めるように
     return Config(
         data=DataConfig(**raw.get("data", {})),
         model=ModelConfig(**raw.get("model", {})),

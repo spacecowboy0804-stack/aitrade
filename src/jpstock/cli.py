@@ -47,7 +47,8 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING,
-                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+                        datefmt="%H:%M:%S",
+                        format="%(asctime)s %(levelname)s: %(message)s")
     cfg = load_config(args.config)
     if args.provider:
         cfg.data.provider = args.provider
@@ -100,6 +101,25 @@ def main(argv: list[str] | None = None) -> int:
     except RuntimeError as e:
         print(f"エラー: {e}", file=sys.stderr)
         return 1
+    except Exception as e:  # noqa: BLE001
+        import requests
+        if isinstance(e, requests.exceptions.RetryError):
+            print("エラー: J-Quants のレートリミット（1分あたりのリクエスト上限）を超えました。"
+                  "数分待ってから再実行してください（取得済みの分は保存されており、続きから再開します）。"
+                  "config.toml の requests_per_minute が契約プランの上限以下か確認してください。", file=sys.stderr)
+            return 1
+        if isinstance(e, requests.exceptions.HTTPError) and getattr(e.response, "status_code", None) == 429:
+            print("エラー: J-Quants のレートリミットを超え、待って再試行しても解消しませんでした。"
+                  "5分ほど待ってから再実行してください（取得済みの分は保存されており、続きから再開します）。",
+                  file=sys.stderr)
+            return 1
+        if isinstance(e, requests.exceptions.HTTPError):
+            print(f"エラー: J-Quants API がエラーを返しました: {e}", file=sys.stderr)
+            return 1
+        if isinstance(e, requests.exceptions.ConnectionError):
+            print("エラー: J-Quants API に接続できませんでした。ネットワークを確認してください。", file=sys.stderr)
+            return 1
+        raise
     return 0
 
 

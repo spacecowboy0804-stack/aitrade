@@ -7,6 +7,13 @@ provider = "jquants"
 db_path = "data/jpstock.db"
 # 取得開始日（J-Quants の契約プランで取得可能な期間に合わせてください）
 start_date = "2021-01-01"
+# 取得終了日。空なら今日。無料プランなど最新データが取れない場合は契約範囲の最終日を指定
+end_date = ""
+# J-Quants の1分あたりリクエスト上限（Free 5 / Light 60 / Standard 120 / Premium 500）
+# 参考: https://jpx-jquants.com/ja/spec/rate-limits
+requests_per_minute = 5
+# 信用残・空売り・適時開示などの追加データも取得するか（false にすると取得時間を短縮できる）
+fetch_extras = true
 # 対象銘柄。空なら universe_market の全銘柄（銘柄数が多いと取得に時間がかかります）
 codes = ["72030", "67580", "83060", "99840", "60980", "80350", "94320", "69200", "45680", "70110",
          "80580", "40630", "65010", "62730", "69540", "79740", "80010", "94330", "45020", "87660"]
