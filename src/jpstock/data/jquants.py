@@ -19,8 +19,8 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util import Retry
 
-from .base import (DISC_COLS, FIN_COLS, LISTED_COLS, MARGIN_COLS, PRICE_COLS, SHORT_POS_COLS,
-                   SHORT_RATIO_COLS, normalize)
+from .base import (DISC_COLS, FIN_COLS, LISTED_COLS, MARGIN_COLS, PRICE_COLS, SCR_FIN_COLS,
+                   SHORT_POS_COLS, SHORT_RATIO_COLS, normalize)
 
 log = logging.getLogger(__name__)
 
@@ -120,3 +120,13 @@ class JQuantsProvider:
         return self._concat([self.cli.get_mkt_short_sale_report(code=c, disclosed_date_from=start,
                                                                 disclosed_date_to=end) for c in codes],
                             SHORT_POS_COLS)
+
+    # --- スクリーニング用（日付単位で全銘柄） ---------------------------------
+    def all_listed(self) -> pd.DataFrame:
+        return normalize(self.cli.get_list(), LISTED_COLS)
+
+    def prices_on(self, date: str) -> pd.DataFrame:
+        return normalize(self.cli.get_eq_bars_daily(date_yyyymmdd=date), PRICE_COLS)
+
+    def fin_on(self, date: str) -> pd.DataFrame:
+        return normalize(self.cli.get_fin_summary(date_yyyymmdd=date), SCR_FIN_COLS)

@@ -33,6 +33,20 @@ class FeatureConfig:
 
 
 @dataclass
+class ScreenConfig:
+    markets: list[str] = field(default_factory=lambda: ["0111"])  # 0111=プライム
+    lookback_days: int = 100       # 財務サマリを何営業日さかのぼって集めるか（全社が1回は開示する期間）
+    price_days: int = 5            # 売買代金の平均に使う日数
+    min_market_cap: float | None = 300      # 億円
+    min_turnover: float | None = 1          # 億円/日
+    max_per: float | None = 20
+    max_pbr: float | None = 1.5
+    min_roe: float | None = 0.08
+    min_equity_ratio: float | None = 0.3
+    min_div_yield: float | None = 0.025
+
+
+@dataclass
 class BacktestConfig:
     top_n: int = 5
     rebalance_every: int = 20
@@ -60,6 +74,7 @@ class Config:
     data: DataConfig = field(default_factory=DataConfig)
     model: ModelConfig = field(default_factory=ModelConfig)
     features: FeatureConfig = field(default_factory=FeatureConfig)
+    screen: ScreenConfig = field(default_factory=ScreenConfig)
     backtest: BacktestConfig = field(default_factory=BacktestConfig)
     paper: PaperConfig = field(default_factory=PaperConfig)
     llm: LLMConfig = field(default_factory=LLMConfig)
@@ -88,6 +103,7 @@ def load_config(path: str | Path = "config.toml") -> Config:
         data=DataConfig(**raw.get("data", {})),
         model=ModelConfig(**raw.get("model", {})),
         features=FeatureConfig(**raw.get("features", {})),
+        screen=ScreenConfig(**raw.get("screen", {})),
         backtest=BacktestConfig(**raw.get("backtest", {})),
         paper=PaperConfig(**raw.get("paper", {})),
         llm=LLMConfig(**raw.get("llm", {})),

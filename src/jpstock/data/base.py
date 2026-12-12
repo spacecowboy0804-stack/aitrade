@@ -21,15 +21,21 @@ import pandas as pd
 
 PRICE_COLS = ["Date", "Code", "O", "H", "L", "C", "Vo", "Va",
               "AdjFactor", "AdjO", "AdjH", "AdjL", "AdjC", "AdjVo"]
-LISTED_COLS = ["Code", "CoName", "S33", "S33Nm", "MktNm"]
+LISTED_COLS = ["Code", "CoName", "S33", "S33Nm", "Mkt", "MktNm"]
 FIN_COLS = ["DiscDate", "DiscTime", "Code", "DocType", "Sales", "OP", "NP",
             "EPS", "BPS", "Eq", "FSales", "FOP", "FNP", "FEPS"]
 DISC_COLS = ["DiscDate", "DiscTime", "Code", "Title"]
 MARGIN_COLS = ["PubDate", "Date", "Code", "ShrtVol", "LongVol"]
 SHORT_RATIO_COLS = ["Date", "S33", "SellExShortVa", "ShrtWithResVa", "ShrtNoResVa"]
 SHORT_POS_COLS = ["DiscDate", "CalcDate", "Code", "SSName", "FundName", "ShrtPosToSO"]
-DATE_FIELDS = {"Date", "DiscDate", "PubDate", "CalcDate"}
-STR_FIELDS = {"Code", "CoName", "S33", "S33Nm", "MktNm", "DocType", "DiscTime", "Title", "SSName", "FundName"}
+# スクリーニング用の財務サマリ（連結が無い会社は単体 NC* で補う）
+SCR_FIN_COLS = ["DiscDate", "DiscTime", "Code", "DocType", "CurPerEn", "CurFYEn",
+                "Sales", "OP", "NP", "EPS", "TA", "Eq", "BPS", "DivAnn",
+                "FSales", "FOP", "FNP", "FEPS", "FDivAnn", "ShOutFY", "TrShFY",
+                "NCSales", "NCOP", "NCNP", "NCEPS", "NCTA", "NCEq", "NCBPS",
+                "FNCSales", "FNCOP", "FNCNP", "FNCEPS"]
+DATE_FIELDS = {"Date", "DiscDate", "PubDate", "CalcDate", "CurPerEn", "CurFYEn"}
+STR_FIELDS = {"Code", "CoName", "S33", "S33Nm", "Mkt", "MktNm", "DocType", "DiscTime", "Title", "SSName", "FundName"}
 
 
 class DataProvider(Protocol):
@@ -48,6 +54,13 @@ class DataProvider(Protocol):
     def short_ratio(self, sectors: list[str], start: str, end: str) -> pd.DataFrame: ...
 
     def short_positions(self, codes: list[str], start: str, end: str) -> pd.DataFrame: ...
+
+    # スクリーニング用（1日分の全銘柄をまとめて取得。リクエスト数を抑えるため）
+    def all_listed(self) -> pd.DataFrame: ...
+
+    def prices_on(self, date: str) -> pd.DataFrame: ...
+
+    def fin_on(self, date: str) -> pd.DataFrame: ...
 
 
 def normalize(df: pd.DataFrame, cols: list[str]) -> pd.DataFrame:

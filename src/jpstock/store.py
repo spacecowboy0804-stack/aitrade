@@ -8,12 +8,14 @@ from pathlib import Path
 import pandas as pd
 
 DATE_COLS = {"prices": ["Date"], "fin_summary": ["DiscDate"], "disclosures": ["DiscDate"],
-             "margin": ["PubDate", "Date"], "short_ratio": ["Date"], "short_pos": ["DiscDate", "CalcDate"],
+             "margin": ["PubDate", "Date"], "scr_prices": ["Date"], "scr_fin": ["DiscDate"], "short_ratio": ["Date"], "short_pos": ["DiscDate", "CalcDate"],
              "scores": ["Date"], "predictions": ["Date"]}
 KEYS = {"prices": ["Date", "Code"], "fin_summary": ["DiscDate", "DiscTime", "Code", "DocType"],
         "listed": ["Code"], "disclosures": ["DiscDate", "DiscTime", "Code", "Title"],
         "margin": ["Date", "Code"], "short_ratio": ["Date", "S33"],
-        "short_pos": ["DiscDate", "CalcDate", "Code", "SSName", "FundName"]}
+        "short_pos": ["DiscDate", "CalcDate", "Code", "SSName", "FundName"],
+        "scr_prices": ["Date", "Code"], "scr_fin": ["DiscDate", "DiscTime", "Code", "DocType"],
+        "scr_listed": ["Code"]}
 STR_COLS = ["Code", "S33"]
 
 

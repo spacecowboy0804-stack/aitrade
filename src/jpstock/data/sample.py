@@ -13,8 +13,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from .base import (DISC_COLS, FIN_COLS, LISTED_COLS, MARGIN_COLS, PRICE_COLS, SHORT_POS_COLS,
-                   SHORT_RATIO_COLS, normalize)
+from .base import (DISC_COLS, FIN_COLS, LISTED_COLS, MARGIN_COLS, PRICE_COLS, SCR_FIN_COLS,
+                   SHORT_POS_COLS, SHORT_RATIO_COLS, normalize)
 
 N_STOCKS = 30
 SECTORS = [("3650", "電気機器"), ("3700", "輸送用機器"), ("5250", "情報・通信業"),
@@ -92,9 +92,12 @@ class SampleProvider:
                     "Sales": sales, "OP": sales * rng.uniform(0.06, 0.15), "NP": np_,
                     "EPS": np_ / shares, "BPS": eq / shares, "Eq": eq,
                     "FSales": sales * 1.03, "FOP": sales * 0.1, "FNP": np_ * 1.03,
-                    "FEPS": np_ * 1.03 / shares,
+                    "FEPS": np_ * 1.03 / shares, "TA": eq / rng.uniform(0.3, 0.7),
+                    "DivAnn": np_ / shares * 0.3, "FDivAnn": np_ / shares * 0.32,
+                    "ShOutFY": shares, "TrShFY": shares * 0.02,
                 })
                 eq *= 1 + roe / 4
+        self._fin_full = normalize(pd.DataFrame(rows), SCR_FIN_COLS)
         return normalize(pd.DataFrame(rows), FIN_COLS)
 
     def _gen_margin(self, rng: np.random.Generator) -> pd.DataFrame:
@@ -140,7 +143,7 @@ class SampleProvider:
             "CoName": [f"サンプル銘柄{c[3:]}（合成データ）" for c in self.codes],
             "S33": [SECTORS[i % len(SECTORS)][0] for i in range(len(self.codes))],
             "S33Nm": [SECTORS[i % len(SECTORS)][1] for i in range(len(self.codes))],
-            "MktNm": "サンプル市場",
+            "Mkt": "0111", "MktNm": "サンプル市場",
         })
         if codes:
             df = df[df["Code"].isin(codes)]
@@ -177,3 +180,14 @@ class SampleProvider:
     def short_positions(self, codes: list[str], start: str, end: str) -> pd.DataFrame:
         s = self._short_pos
         return s[s["Code"].isin(codes) & s["DiscDate"].between(pd.Timestamp(start), pd.Timestamp(end))].reset_index(drop=True)
+
+    def all_listed(self) -> pd.DataFrame:
+        return self.listed()
+
+    def prices_on(self, date: str) -> pd.DataFrame:
+        p = self._prices
+        return p[p["Date"] == pd.Timestamp(date)].reset_index(drop=True)
+
+    def fin_on(self, date: str) -> pd.DataFrame:
+        f = self._fin_full
+        return f[f["DiscDate"] == pd.Timestamp(date)].reset_index(drop=True)

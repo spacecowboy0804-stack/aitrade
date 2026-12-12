@@ -12,10 +12,23 @@ class FakeMessages:
     def __init__(self, payload, stop="end_turn"):
         self.payload, self.stop, self.calls = payload, stop, []
 
-    def create(self, **kw):
-        self.calls.append(kw)
+    def _resp(self):
         return SimpleNamespace(stop_reason=self.stop, stop_details=None,
+                               usage=SimpleNamespace(input_tokens=1000, output_tokens=500),
                                content=[SimpleNamespace(type="text", text=json.dumps(self.payload))])
+
+    def stream(self, **kw):
+        self.calls.append(kw)
+        outer = self
+
+        class _S:
+            def __enter__(self):
+                return SimpleNamespace(get_final_message=outer._resp)
+
+            def __exit__(self, *a):
+                return False
+
+        return _S()
 
 
 def fake_client(payload, stop="end_turn"):

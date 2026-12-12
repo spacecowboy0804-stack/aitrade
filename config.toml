@@ -35,6 +35,19 @@ min_train_dates = 120   # 最初の学習に必要な最低営業日数
 # 追加すると予測が悪化することもある。`jpstock compare` で比較し、改善が確認できたものだけ入れる。
 groups = []
 
+[screen]
+# 銘柄スクリーニング（jpstock screen-fetch → jpstock screen）。条件はダッシュボードでも変更可
+markets = ["0111"]        # 市場区分コード（0111=プライム, 0112=スタンダード, 0113=グロース）
+lookback_days = 100       # 財務サマリを何営業日さかのぼるか（無料プランで約25分の取得）
+price_days = 5            # 売買代金の平均日数
+min_market_cap = 300      # 時価総額の下限（億円）
+min_turnover = 1          # 1日平均売買代金の下限（億円）
+max_per = 20              # 予想PERの上限
+max_pbr = 1.5             # PBRの上限
+min_roe = 0.08            # 実績ROEの下限（0.08 = 8%）
+min_equity_ratio = 0.3    # 自己資本比率の下限
+min_div_yield = 0.025     # 予想配当利回りの下限（0.025 = 2.5%）
+
 [backtest]
 top_n = 5               # 保有銘柄数
 rebalance_every = 20    # リバランス間隔（営業日）

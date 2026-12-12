@@ -6,6 +6,9 @@
   jpstock score                 # 最新スコア + Claude 定性分析
   jpstock report                # 日次レポート生成
   jpstock compare               # 特徴量グループの追加効果を比較
+  jpstock screen-fetch          # スクリーニング用データ取得（全上場銘柄）
+  jpstock screen                # 条件で銘柄を絞り込み
+  jpstock earnings              # inbox/ の決算短信PDFを Claude で要約
   jpstock paper update|rebalance|status
   jpstock daily                 # 日次バッチ（fetch→paper update→score→paper rebalance→report）
 """
@@ -40,6 +43,10 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("report")
     cp = sub.add_parser("compare", help="特徴量グループの追加効果を比較")
     cp.add_argument("--groups", nargs="*", help="比較するグループ（省略時は全て）")
+    sub.add_parser("screen-fetch", help="スクリーニング用データ取得")
+    sub.add_parser("screen", help="条件で銘柄を絞り込み")
+    ep = sub.add_parser("earnings", help="決算短信PDFを要約")
+    ep.add_argument("files", nargs="*", help="PDFファイル（省略時は inbox/ の未処理PDFすべて）")
     p = sub.add_parser("paper")
     p.add_argument("action", choices=["update", "rebalance", "status"])
     d = sub.add_parser("daily")
@@ -85,6 +92,28 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"スキップ: {g} — {why}")
             print("\n" + meta["note"])
             print("結果: reports/feature_compare.json。採用するグループは config.toml の [features] groups に追加してください。")
+        elif args.cmd == "screen-fetch":
+            _print(pipeline.screen_fetch(cfg))
+        elif args.cmd == "screen":
+            from .research.screen import METRIC_LABELS
+            metrics, hits = pipeline.screen(cfg)
+            print(f"基準日: 株価 {metrics['price_date'].max():%Y-%m-%d}／対象 {len(metrics)} 銘柄 → "
+                  f"条件を満たす銘柄 {len(hits)}")
+            show = hits[["Code", "CoName", "S33Nm", "market_cap", "per", "pbr", "roe", "equity_ratio",
+                         "div_yield"]].head(30).rename(columns=METRIC_LABELS)
+            with pd.option_context("display.width", 200, "display.max_columns", 20):
+                print(show.round(3).to_string(index=False))
+            print("\n全件は reports/screen_*.csv（Excel で開けます）。条件は config.toml の [screen] で変更。")
+        elif args.cmd == "earnings":
+            from .research import earnings
+            res = earnings.run(cfg, args.files)
+            for r in res:
+                print(f"{r['status']}: {r['file']} {r.get('company', '')} {r.get('period', '')} {r.get('md', '')}")
+            spent = sum(r.get("usd", 0.0) for r in res)
+            if spent:
+                print(f"Claude API 費用の目安: 約${spent:.2f}（公表単価からの概算）")
+            if not res:
+                print("処理するPDFがありません。inbox フォルダに決算短信のPDFを入れてください。")
         elif args.cmd == "paper":
             if args.action == "update":
                 _print(pipeline.paper_update(cfg))

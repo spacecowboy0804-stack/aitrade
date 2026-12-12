@@ -371,3 +371,74 @@ def paper_status(cfg: Config) -> dict:
         "保有": pos.to_dict(orient="records"),
         "未約定注文数": int((b.orders()["Status"] == "pending").sum()) if not b.orders().empty else 0,
     }
+
+
+# --- 銘柄スクリーニング -----------------------------------------------------
+def screen_fetch(cfg: Config) -> dict:
+    """スクリーニング用データを日付単位でまとめて取得する（全上場銘柄）。
+
+    無料プラン（5リクエスト/分）でもリクエスト数が lookback_days + 数十回で済むよう、
+    銘柄ごとではなく「1日分の全銘柄」を取得する。中断しても続きから再開する。
+    """
+    prov = get_provider(cfg.data.provider, cfg.data.requests_per_minute)
+    st = _store(cfg)
+    end = pd.Timestamp(cfg.data.end_date or date.today())
+    sc = cfg.screen
+    if cfg.data.provider == "jquants":
+        est = (sc.lookback_days + sc.price_days + 10) / cfg.data.requests_per_minute * 1.1
+        log.warning("最大およそ %.0f 分かかります。中断しても、もう一度実行すれば続きから再開します。", est)
+    st.write("scr_listed", prov.all_listed())
+
+    # 株価: end から遡って、データのある日を price_days 日分
+    got, tried, d = [], 0, end
+    done = st.read("fetch_log")
+    done_px = set(done.loc[done["dataset"] == "scr_prices", "key"]) if not done.empty else set()
+    while len(got) < sc.price_days and tried < sc.price_days + 15:
+        key = d.strftime("%Y-%m-%d")
+        if d.weekday() < 5:
+            tried += 1
+            if key in done_px:
+                got.append(key)
+            else:
+                df = prov.prices_on(key)
+                if not df.empty:
+                    st.upsert("scr_prices", df)
+                    got.append(key)
+                    row = pd.DataFrame({"dataset": ["scr_prices"], "key": [key], "range": ["screen"]})
+                    old = st.read("fetch_log")
+                    st.write("fetch_log", pd.concat([old, row], ignore_index=True) if not old.empty else row)
+                log.info("株価（全銘柄）: %s %s", key, "あり" if not df.empty else "なし（休場日など）")
+        d -= pd.Timedelta(days=1)
+    # 古い株価は削除（直近 price_days 日だけ使う）
+    px = st.read("scr_prices")
+    if not px.empty:
+        st.write("scr_prices", px[px["Date"].isin(pd.to_datetime(got))])
+
+    # 財務サマリ: 直近 lookback_days 営業日の開示日ごと
+    days = [x.strftime("%Y-%m-%d") for x in pd.bdate_range(end=end, periods=sc.lookback_days)][::-1]
+    n_fin = _fetch_dataset(st, "財務サマリ（全銘柄・日付別）", "scr_fin", days,
+                           lambda k: prov.fin_on(k), "screen", required=True)
+    out = {"price_dates": sorted(got), "fin_rows_added": n_fin,
+           "fin_from": days[-1], "fin_to": days[0]}
+    if hasattr(prov, "session"):
+        out["api_requests"] = prov.session.count
+    return out
+
+
+def screen(cfg: Config, overrides: dict | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """指標を計算して条件で絞り込む。戻り値: (全銘柄の指標, 条件を満たす銘柄)"""
+    from dataclasses import asdict
+
+    from .research import screen as scr
+
+    st = _store(cfg)
+    prices, fin, listed = st.read("scr_prices"), st.read("scr_fin"), st.read("scr_listed")
+    if prices.empty or fin.empty:
+        raise RuntimeError("スクリーニング用データがありません。先に `jpstock screen-fetch` を実行してください")
+    metrics = scr.compute_metrics(prices, fin, listed)
+    crit = asdict(cfg.screen) | (overrides or {})
+    hits = scr.apply_filters(metrics, crit, cfg.screen.markets).sort_values("roe", ascending=False)
+    st.write("scr_metrics", metrics)
+    path = _out(cfg, f"screen_{metrics['price_date'].max():%Y%m%d}.csv")
+    hits.rename(columns=scr.METRIC_LABELS).to_csv(path, index=False, encoding="utf-8-sig")  # Excel で開ける
+    return metrics, hits

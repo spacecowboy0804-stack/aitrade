@@ -19,7 +19,8 @@ from jpstock.store import Store  # noqa: E402
 BLUE, ORANGE, GRAY = "#257de0", "#f47230", "#666666"  # dataviz 既定パレット 系列1・2
 
 st.set_page_config(page_title="日本株 AI 投資情報システム", layout="wide")
-cfg = load_config(ROOT / "config.toml")
+import os  # noqa: E402
+cfg = load_config(os.environ.get("JPSTOCK_CONFIG", ROOT / "config.toml"))
 store = Store(cfg.db_file)
 
 
@@ -58,13 +59,82 @@ st.title("日本株 AI 投資情報システム")
 meta = read("meta_provider")
 if not meta.empty and meta["provider"].iloc[0] == "sample":
     st.warning("現在表示しているのは **合成データ（sample）** です。実在銘柄・実際の株価ではありません。")
+tab_e, tab_s, tab1, tab2, tab3, tab4, tab5 = st.tabs(
+    ["決算要約", "スクリーニング", "スコア(参考)", "検証・バックテスト", "ペーパートレード", "銘柄", "レポート"])
+
+# ---------------------------------------------------------------- 決算要約
+with tab_e:
+    earn = read("earnings")
+    if earn.empty:
+        st.info("決算短信のPDFを `inbox` フォルダに入れて `jpstock earnings` を実行すると、ここに要約が表示されます。")
+    else:
+        earn = earn.sort_values("processed_at", ascending=False)
+        c1, c2 = st.columns([1, 2])
+        companies = ["すべて"] + sorted(earn["company"].unique().tolist())
+        who = c1.selectbox("会社", companies)
+        view = earn if who == "すべて" else earn[earn["company"] == who]
+        pick = c2.selectbox("決算", view.index, format_func=lambda i: (
+            f"{view.at[i, 'company']}（{view.at[i, 'code']}） {view.at[i, 'period']} ／ {view.at[i, 'file']}"))
+        md = Path(view.at[pick, "md"])
+        if md.exists():
+            st.markdown(md.read_text(encoding="utf-8"))
+        else:
+            st.warning(f"要約ファイルが見つかりません: {md}")
+        st.caption(f"処理済み {len(earn)} 件 ／ 費用の目安 合計 約${earn['usd'].astype(float).sum():.2f}")
+
+# ---------------------------------------------------------------- スクリーニング
+with tab_s:
+    from jpstock.research.screen import METRIC_LABELS, apply_filters
+    sm = read("scr_metrics")
+    if sm.empty:
+        st.info("`jpstock screen-fetch` → `jpstock screen` を実行すると、ここで条件を変えながら銘柄を絞り込めます。")
+    else:
+        pdate = pd.to_datetime(sm["price_date"]).max()
+        st.caption(f"株価の日付: {pdate:%Y-%m-%d}（J-Quants の契約プランにより実際より遅れている場合があります）"
+                   f" ／ 対象 {len(sm):,} 銘柄。指標が欠けている銘柄は、その条件では除外されます。")
+        sc = cfg.screen
+
+        def dv(v, none):  # config で None（条件なし）の場合の初期値
+            return float(v) if v is not None else none
+        c1, c2, c3, c4 = st.columns(4)
+        crit = {
+            "min_market_cap": c1.number_input("時価総額 以上(億円)", 0.0, value=dv(sc.min_market_cap, 0.0), step=100.0),
+            "min_turnover": c1.number_input("売買代金 以上(億円/日)", 0.0, value=dv(sc.min_turnover, 0.0), step=0.5),
+            "max_per": c2.number_input("予想PER 以下", 0.0, value=dv(sc.max_per, 1000.0), step=1.0),
+            "max_pbr": c2.number_input("PBR 以下", 0.0, value=dv(sc.max_pbr, 100.0), step=0.1),
+            "min_roe": c3.number_input("実績ROE 以上(%)", -100.0, value=dv(sc.min_roe, -1.0) * 100, step=1.0) / 100,
+            "min_equity_ratio": c3.number_input("自己資本比率 以上(%)", 0.0, value=dv(sc.min_equity_ratio, 0.0) * 100,
+                                                step=5.0) / 100,
+            "min_div_yield": c4.number_input("予想配当利回り 以上(%)", 0.0, value=dv(sc.min_div_yield, 0.0) * 100,
+                                             step=0.5) / 100,
+        }
+        mkts = sorted(sm["MktNm"].dropna().unique().tolist())
+        msel = c4.multiselect("市場", mkts, default=mkts)
+        hit = apply_filters(sm[sm["MktNm"].isin(msel)], crit)
+        st.markdown(f"**該当 {len(hit):,} 銘柄**（全 {len(sm):,} 銘柄中）")
+        show = hit.copy()
+        for c in ["roe", "roe_fcst", "equity_ratio", "div_yield", "op_margin", "np_growth"]:
+            show[c] = show[c] * 100
+        show = show.rename(columns={"Code": "コード", "CoName": "銘柄名", "S33Nm": "業種", "MktNm": "市場",
+                                    "C": "株価", "fin_date": "最終開示日",
+                                    **{k: v + ("(%)" if k in ("roe", "roe_fcst", "equity_ratio", "div_yield",
+                                                              "op_margin", "np_growth") else "")
+                                       for k, v in METRIC_LABELS.items()}})
+        show = show.drop(columns=["Mkt", "price_date"]).sort_values("予想配当利回り(%)", ascending=False)
+        st.dataframe(show, width="stretch", hide_index=True,
+                     column_config={c: st.column_config.NumberColumn(format="%.1f")
+                                    for c in show.columns if c not in ("コード", "銘柄名", "業種", "市場", "最終開示日")})
+        st.download_button("CSVで保存", show.to_csv(index=False).encode("utf-8-sig"),
+                           file_name=f"screen_{pdate:%Y%m%d}.csv", mime="text/csv")
+        st.caption("スクリーニングは条件に合う銘柄の一覧で、将来の値上がりを示すものではありません。")
+
 if read("prices").empty:
-    st.info("データがありません。`jpstock fetch` を実行してください。")
+    with tab1:
+        st.info("データがありません。`jpstock fetch` を実行してください。")
     st.stop()
 
 listed = read("listed")
 names = dict(zip(listed["Code"], listed["CoName"])) if not listed.empty else {}
-tab1, tab2, tab3, tab4, tab5 = st.tabs(["スコア", "検証・バックテスト", "ペーパートレード", "銘柄", "レポート"])
 
 # ---------------------------------------------------------------- スコア
 with tab1:
